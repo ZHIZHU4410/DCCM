@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ModType>mod</ModType>
+    <ModName>StunMaceOverhaul</ModName>
+    <ModMain>StunMaceOverhaul.StunMaceOverhaulMain</ModMain>
+    <Version>1.1.0</Version>
+    <AutoInstallMod>false</AutoInstallMod>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="DeadCellsCoreModding.MDK" Version="1.0.1" />
+  </ItemGroup>
+</Project>
