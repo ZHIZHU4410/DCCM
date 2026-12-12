@@ -6,11 +6,11 @@ namespace PlayableMOB;
 
 public class HeroStomper : Stomper
 {
-	private int jhf;
+	private MonsterMovement.JumpState jumpMovement;
 	public static HeroStomper? inst { get; private set; }
 	public Dictionary<string, KeyBind> keys => PlayableMOB.config.Value.enforcer.bindings;
 
-	private OldMobSkill? ccSkill;
+	private OldSkill? ccSkill;
 	// jump is OldSkill at base.jump (dodge-like field) — but Stomper's jump field name differs
 
 	public static void create(Hero h)
@@ -25,20 +25,19 @@ public class HeroStomper : Stomper
 
 	public void playerInit()
 	{
-		Utils.mobInit((dc.en.Mob)this);
-		if (base.oldSkills != null) { dynamic s = base.oldSkills; int t = ((dynamic)s).length;
-			try { ccSkill = (OldMobSkill)(dynamic)s.getDyn(t-1); } catch { }
-		}
+		ccSkill = Utils.FindOldSkill(this, "cc");
 		((Entity)this).set_team(dc.pr.Game.Class.ME.curLevel.teamHero);
 		inst = this; PlayableMOB.activeMonster = (Entity)this;
 	}
+
+	public override void behaviourAi() { }
 
 	public override void fixedUpdate()
 	{
 		base.fixedUpdate();
 		if (!PlayableMOB.config.Value.enabled) return;
-		if (Utils.pressed(keys["skill1"]) && ccSkill != null) { ccSkill.coolDownF = 0; ccSkill.prepare(null); }
-		MonsterMovement.Apply((Entity)this, this, keys, ref jhf);
+		if (ccSkill != null && SkillInput.Take(this, 1)) { Utils.PreparePlayerSkill(ccSkill); }
+		MonsterMovement.Apply(this, keys, ref jumpMovement);
 	}
 	public override void destroy() { inst = null; base.destroy(); }
 }

@@ -22,7 +22,7 @@ public class HeroCollectorBoss : Collector
 	private bool canTurn = true, canMove = true;
 	private MobState curState = MobState.Idle;
 	private double moveMul = 1.0, stateCd;
-	private int jumpHoldFrames;
+	private MonsterMovement.JumpState jumpMovement;
 	private int errLogCd;
 
 	public static HeroCollectorBoss? inst { get; private set; }
@@ -53,7 +53,7 @@ public class HeroCollectorBoss : Collector
 			((Entity)m).init();
 			Utils.log("HeroCollectorBoss created at " + ((Entity)m).cx + "," + ((Entity)m).cy
 				+ " dmgTier=" + Utils.DamageTier() + " lifeTier=" + Utils.LifeTier()
-				+ " scrolls=" + (hero.brutalityTier + hero.tacticTier + hero.survivalTier));
+				+ " mapScrolls=" + Utils.MapScrollCount());
 		}
 		catch (Exception ex)
 		{
@@ -194,11 +194,11 @@ public class HeroCollectorBoss : Collector
 
 		if (curState == MobState.Idle)
 		{
-			if (Utils.pressed(keys["skill1"])) TryUse("J/dash", c.smallDashSkill);
-			if (Utils.pressed(keys["skill2"])) TryUse("K/spin", c.spinSkill);
-			if (Utils.pressed(keys["skill3"])) TryUse("L/laser", c.laserBeamSkill);
-			if (Utils.pressed(keys["skill4"])) TryUse("U/stomp", c.bigStompSkill);
-			if (Utils.pressed(keys["skill5"])) TryUse("I/fireWalls", c.fireWallsSkill);
+			if (SkillInput.Take(this, 1)) TryUse("J/dash", c.smallDashSkill);
+			if (SkillInput.Take(this, 2)) TryUse("K/spin", c.spinSkill);
+			if (SkillInput.Take(this, 3)) TryUse("L/laser", c.laserBeamSkill);
+			if (SkillInput.Take(this, 4)) TryUse("U/stomp", c.bigStompSkill);
+			if (SkillInput.Take(this, 5)) TryUse("I/fireWalls", c.fireWallsSkill);
 		}
 
 		// Spin speed ramp
@@ -212,20 +212,14 @@ public class HeroCollectorBoss : Collector
 		}
 
 		// Jump
-		bool onGround = ((Entity)this).cy == ((Entity)this)._level.map.getGroundY(((Entity)this).cx, ((Entity)this).cy);
-		if (Utils.pressed(keys["jump"]) && onGround && canMove) { ((Entity)this).dy = -0.5; jumpHoldFrames = 8; }
-		if (Utils.held(keys["jump"]) && jumpHoldFrames > 0 && ((Entity)this).dy < 0) { ((Entity)this).dy -= 0.06; jumpHoldFrames--; }
-		if (!Utils.held(keys["jump"])) jumpHoldFrames = 0;
-		if (Utils.held(keys["down"]) && onGround) ((Entity)this).dx = 0;
+		MonsterMovement.ApplyJump(this, keys, ref jumpMovement, canMove && !moveBlocked());
 	}
 
 	private void TryUse(string label, OldSkill sk)
 	{
 		Utils.SyncHeroToFront((Entity)this);
 		if (sk == null) { Utils.log("HeroCollectorBoss: " + label + " pressed but skill not loaded"); return; }
-		sk.coolDownF = 0;
-		if (sk is OldMobSkill oms) oms.prepareOnOwnerTarget(true, null);
-		else sk.prepare(null);
+		Utils.PreparePlayerSkill(sk, aimAtOwnerTarget: true);
 		Utils.log("HeroCollectorBoss: " + label + " -> prepared");
 	}
 

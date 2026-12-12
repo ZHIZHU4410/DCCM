@@ -27,7 +27,7 @@ public class HeroQueen : Queen
 	private bool canTurn = true, canMove = true;
 	private MobState curState = MobState.Idle;
 	private double stateCd;
-	private int jumpHoldFrames;
+	private MonsterMovement.JumpState jumpMovement;
 	private int errLogCd;
 
 	public static HeroQueen? inst { get; private set; }
@@ -62,7 +62,7 @@ public class HeroQueen : Queen
 			m.playerInit();
 			Utils.log("HeroQueen created at " + ((Entity)m).cx + "," + ((Entity)m).cy
 				+ " dmgTier=" + Utils.DamageTier() + " lifeTier=" + Utils.LifeTier()
-				+ " scrolls=" + (hero.brutalityTier + hero.tacticTier + hero.survivalTier));
+				+ " mapScrolls=" + Utils.MapScrollCount());
 		}
 		catch (Exception ex)
 		{
@@ -264,14 +264,14 @@ public class HeroQueen : Queen
 
 		if (curState == MobState.Idle)
 		{
-			if (Utils.pressed(keys["skill1"])) TryUse("J/lungeAttack", lunge);
-			if (Utils.pressed(keys["skill2"])) TryUse("K/firewave", firewave);
-			if (Utils.pressed(keys["skill3"])) TryUse("L/shockWave", shockWave);
-			if (Utils.pressed(keys["skill4"])) TryUse("U/grab", grab);
-			if (Key.Class.isPressed.Invoke(72)) TryUse("H/backDash", backDash);
-			if (Key.Class.isPressed.Invoke(88)) TryUse("X/overshield", overshield);
-			if (Key.Class.isPressed.Invoke(67)) TryUse("C/taunt", taunt);
-			if (Key.Class.isPressed.Invoke(73)) FireSplitScreen(); // I
+			if (SkillInput.Take(this, 1)) TryUse("J/lungeAttack", lunge);
+			if (SkillInput.Take(this, 2)) TryUse("K/firewave", firewave);
+			if (SkillInput.Take(this, 3)) TryUse("L/shockWave", shockWave);
+			if (SkillInput.Take(this, 4)) TryUse("U/grab", grab);
+			if (SkillInput.Take(this, 6)) TryUse("H/backDash", backDash);
+			if (SkillInput.Take(this, 7)) TryUse("X/overshield", overshield);
+			if (SkillInput.Take(this, 8)) TryUse("C/taunt", taunt);
+			if (SkillInput.Take(this, 5)) FireSplitScreen(); // I
 		}
 
 		// Movement
@@ -281,11 +281,7 @@ public class HeroQueen : Queen
 			else if (Utils.held(keys["left"])) { if (canTurn) ((Entity)this).dir = -1; ((Entity)this).dx = -0.15 * ((dc.en.Mob)this).getMoveSpeedMul(); }
 		}
 
-		bool onGround = ((Entity)this).cy == ((Entity)this)._level.map.getGroundY(((Entity)this).cx, ((Entity)this).cy);
-		if (Utils.pressed(keys["jump"]) && onGround && canMove) { ((Entity)this).dy = -0.5; jumpHoldFrames = 8; }
-		if (Utils.held(keys["jump"]) && jumpHoldFrames > 0 && ((Entity)this).dy < 0) { ((Entity)this).dy -= 0.06; jumpHoldFrames--; }
-		if (!Utils.held(keys["jump"])) jumpHoldFrames = 0;
-		if (Utils.held(keys["down"]) && onGround) ((Entity)this).dx = 0;
+		MonsterMovement.ApplyJump(this, keys, ref jumpMovement, canMove && !moveBlocked());
 	}
 
 	private void TryUse(string label, OldMobSkill? sk)
@@ -297,8 +293,7 @@ public class HeroQueen : Queen
 			return;
 		}
 		bool ready = sk.isReady();
-		sk.coolDownF = 0;
-		bool ok = sk.prepareOnOwnerTarget(true, null);
+		bool ok = Utils.PreparePlayerSkill(sk, aimAtOwnerTarget: true);
 		Utils.log("HeroQueen: " + label + " pressed -> ready=" + ready
 			+ " prepared=" + ok + " active=" + sk.active
 			+ " cd=" + sk.coolDownF + " charge=" + sk.chargeF);

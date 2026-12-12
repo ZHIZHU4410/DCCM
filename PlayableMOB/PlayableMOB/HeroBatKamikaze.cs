@@ -12,10 +12,10 @@ namespace PlayableMOB;
 
 public class HeroBatKamikaze : BatKamikaze
 {
-	private int jhf;
+	private MonsterMovement.JumpState jumpMovement;
 	public static HeroBatKamikaze? inst { get; private set; }
 	public Dictionary<string, KeyBind> keys => PlayableMOB.config.Value.enforcer.bindings;
-	private OldMobSkill? s1, s2;
+	private OldSkill? s1, s2;
 
 	public static void create(Hero h)
 	{
@@ -30,20 +30,17 @@ public class HeroBatKamikaze : BatKamikaze
 
 	public void playerInit()
 	{
-		Utils.mobInit((dc.en.Mob)this);
-		if (base.oldSkills != null) { dynamic s = base.oldSkills; int t = ((dynamic)s).length;
-			try { s1 = (OldMobSkill)(dynamic)s.getDyn(t - 2); } catch { }
-			try { s2 = (OldMobSkill)(dynamic)s.getDyn(t - 1); } catch { }
-		}
+		s1 = Utils.FindOldSkill(this, "core");
+		s2 = Utils.FindOldSkill(this, "turbo");
 		((Entity)this).set_team(dc.pr.Game.Class.ME.curLevel.teamHero);
-		H(s1); H(s2);
 		inst = this; PlayableMOB.activeMonster = (Entity)this;
 	}
-	static void H(OldMobSkill? sk) { if (sk == null) return; var o = sk.dynOnExecute; sk.dynOnExecute = r => o?.Invoke(r); }
+	public override void behaviourAi() { }
+
 	public override void fixedUpdate() { base.fixedUpdate(); if (!PlayableMOB.config.Value.enabled) return;
-		if (Utils.pressed(keys["skill1"]) && s1 != null) { s1.coolDownF = 0; s1.prepare(null); }
-		if (Utils.pressed(keys["skill2"]) && s2 != null) { s2.coolDownF = 0; s2.prepare(null); }
-		MonsterMovement.Apply((Entity)this, this, keys, ref jhf);
+		if (s1 != null && SkillInput.Take(this, 1)) { Utils.PreparePlayerSkill(s1); }
+		if (s2 != null && SkillInput.Take(this, 2)) { Utils.PreparePlayerSkill(s2); }
+		MonsterMovement.Apply(this, keys, ref jumpMovement);
 	}
 	public override void destroy() { inst = null; base.destroy(); }
 }

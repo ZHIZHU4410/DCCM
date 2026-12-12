@@ -15,6 +15,7 @@ using dc.libs.heaps.slib;
 using dc.libs.misc;
 using dc.pr;
 using dc.tool;
+using dc.tool.skill;
 
 namespace PlayableMOB;
 
@@ -24,73 +25,11 @@ public static class Utils
 
 	public static bool[] VKB = new bool[255];
 
-	/// <summary>
-	/// Tier used when creating a transformed monster, derived from the hero's
-	/// current scroll count. The monster constructor maps this tier to both
-	/// damage (dmgTier -> mob stat tiers -> sourceTier in AttackData) and
-	/// life (lifeTier -> trueLifeTier -> scaleMobLifeToTier), so the monster's
-	/// damage and max HP grow with the hero's scrolls.
-	/// </summary>
-	public static int ScrollTier()
-	{
-		try
-		{
-			Hero hero = dc.pr.Game.Class.ME.hero;
-			if (hero == null) return 1;
-			int scrolls = hero.brutalityTier + hero.tacticTier + hero.survivalTier;
-			double factor = PlayableMOB.config.Value.scrollPowerFactor;
-			if (factor <= 0) factor = 1.0;
-			return System.Math.Max(1, (int)System.Math.Round(scrolls * factor));
-		}
-		catch
-		{
-			return 1;
-		}
-	}
+	public static int MapScrollCount() => MapScrolls.Count(dc.pr.Game.Class.ME?.curLevel?.map);
 
-	/// <summary>Mob damage curve: base * 1.09^(t-1) * (1 + 0.55*(t-1)).</summary>
-	private static double DamageCurve(double tier)
-	{
-		double n = tier - 1;
-		return System.Math.Pow(1.09, n) * (1.0 + 0.55 * n);
-	}
+	public static int DamageTier() => MapScrollCount() + 10;
 
-	/// <summary>Mob life curve: base * 1.08^(t-1) * (1 + 0.12*(t-1)).</summary>
-	private static double LifeCurve(double tier)
-	{
-		double n = tier - 1;
-		return System.Math.Pow(1.08, n) * (1.0 + 0.12 * n);
-	}
-
-	/// <summary>
-	/// Finds the tier whose curve value equals the base tier's curve value
-	/// multiplied by <paramref name="multiplier"/> (exact 10x boost etc.).
-	/// </summary>
-	private static int TierForMultiplier(double baseTier, double multiplier, bool damage)
-	{
-		double target = (damage ? DamageCurve(baseTier) : LifeCurve(baseTier)) * multiplier;
-		int lo = 1, hi = 200;
-		while (lo < hi)
-		{
-			int mid = (lo + hi) / 2;
-			double v = damage ? DamageCurve(mid) : LifeCurve(mid);
-			if (v >= target) hi = mid;
-			else lo = mid + 1;
-		}
-		return lo;
-	}
-
-	/// <summary>Damage tier: scroll tier boosted so final damage is x10 (configurable).</summary>
-	public static int DamageTier()
-	{
-		return TierForMultiplier(ScrollTier(), PlayableMOB.config.Value.damageMultiplier, true);
-	}
-
-	/// <summary>Life tier: scroll tier boosted so final max life is x10 (configurable).</summary>
-	public static int LifeTier()
-	{
-		return TierForMultiplier(ScrollTier(), PlayableMOB.config.Value.lifeMultiplier, false);
-	}
+	public static int LifeTier() => System.Math.Max(1, MapScrollCount() * 2);
 
 	public static void log(string str)
 	{
@@ -179,6 +118,89 @@ public static class Utils
 	public static bool held(KeyBind vk)
 	{
 		return vk != null && ((vk.primary.HasValue && (Key.Class.isDown.Invoke(vk.primary.Value) || VKB[vk.primary.Value])) || (vk.secondary.HasValue && (Key.Class.isDown.Invoke(vk.secondary.Value) || VKB[vk.secondary.Value])) || (vk.third.HasValue && (Key.Class.isDown.Invoke(vk.third.Value) || VKB[vk.third.Value])));
+	}
+
+	public static bool PreparePlayerSkill(OldSkill skill, bool aimAtOwnerTarget = false)
+	{
+		// Keep the normal charge and release callbacks, but cap the AI's telegraph.
+		const double maxWindupFrames = 18.0;
+		if (!skill.hasDynamicCharge && skill.chargeMaxF > maxWindupFrames)
+			skill.chargeMul = System.Math.Min(skill.chargeMul, maxWindupFrames / skill.chargeMaxF);
+		skill.coolDownF = 0;
+		if (skill.owner is dc.en.Mob owner && UsesMonsterTargeting(owner))
+		{
+			var keys = PlayableMOB.config.Value.enforcer.bindings;
+			if (!owner.moveBlocked())
+			{
+				if (held(keys["right"])) owner.dir = 1;
+				else if (held(keys["left"])) owner.dir = -1;
+			}
+			SetMonsterTarget(owner, AcquireMonsterTarget(owner));
+			bool prepared = skill is OldMobSkill attack
+				? attack.prepareOnOwnerTarget(true, null)
+				: skill.prepare(null);
+			log($"{owner.GetType().Name}: {skill.id} prepared={prepared} charge={skill.chargeF}");
+			return prepared;
+		}
+		return aimAtOwnerTarget && skill is OldMobSkill mobSkill
+			? mobSkill.prepareOnOwnerTarget(true, null)
+			: skill.prepare(null);
+	}
+
+	internal static bool UsesMonsterTargeting(dc.en.Mob mob) => mob is not dc.en.mob.Boss || mob is HeroMedusa;
+
+	internal static void SetMonsterTarget(dc.en.Mob owner, Entity? target)
+	{
+		if (target == null && PlayableMOB.config.Value.enforcer.overrideHero)
+		{
+			SyncHeroToFront(owner);
+			target = Game.Class.ME.hero;
+		}
+		owner.aTarget = owner.nemesisTarget = target ?? owner;
+	}
+
+	private static Entity? AcquireMonsterTarget(dc.en.Mob owner)
+	{
+		var team = owner._team;
+		if (team?.opponentsIterator == null) return null;
+		var opponents = team.opponentsIterator.reset(team);
+		Entity? nearest = null;
+		double distance = double.PositiveInfinity;
+		while (opponents.hasNext())
+		{
+			Entity target = opponents.next();
+			if (target == null || target.destroyed || target.life <= 0 || !target.canBeHitBy(owner)) continue;
+			double dx = target.cx + target.xr - owner.cx - owner.xr;
+			if (dx * owner.dir < 0) continue;
+			double dy = target.cy + target.yr - owner.cy - owner.yr;
+			double squared = dx * dx + dy * dy;
+			if (squared >= distance) continue;
+			nearest = target;
+			distance = squared;
+		}
+		return nearest;
+	}
+
+	internal static OldSkill? FindOldSkill(dc.en.Mob mob, string id)
+	{
+		var skills = mob.oldSkills;
+		if (skills == null) return null;
+		for (int i = 0; i < skills.length; i++)
+		{
+			if (skills.getDyn(i) is OldSkill skill && skill.id?.ToString() == id) return skill;
+		}
+		log($"{mob.GetType().Name}: skill {id} is missing");
+		return null;
+	}
+
+	internal static void SetSkillsManual(dc.en.Mob mob)
+	{
+		var skills = mob.oldSkills;
+		if (skills == null) return;
+		for (int i = 0; i < skills.length; i++)
+		{
+			if (skills.getDyn(i) is OldMobSkill skill) skill.manual = true;
+		}
 	}
 
 	public static void mobInit(dc.en.Mob e)

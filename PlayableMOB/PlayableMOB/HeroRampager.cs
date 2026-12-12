@@ -6,11 +6,11 @@ namespace PlayableMOB;
 
 public class HeroRampager : Rampager
 {
-	private int jhf;
+	private MonsterMovement.JumpState jumpMovement;
 	public static HeroRampager? inst { get; private set; }
 	public Dictionary<string, KeyBind> keys => PlayableMOB.config.Value.enforcer.bindings;
 
-	private OldMobSkill? jumpBack, rampage, chain1, chain2;
+	private OldSkill? jumpBack, rampage, chain1, chain2;
 
 	public static void create(Hero h)
 	{
@@ -24,26 +24,25 @@ public class HeroRampager : Rampager
 
 	public void playerInit()
 	{
-		Utils.mobInit((dc.en.Mob)this);
-		if (base.oldSkills != null) { dynamic s = base.oldSkills; int t = ((dynamic)s).length;
-			try { rampage = (OldMobSkill)(dynamic)s.getDyn(t-1); } catch { }
-			try { chain2  = (OldMobSkill)(dynamic)s.getDyn(t-2); } catch { }
-			try { chain1  = (OldMobSkill)(dynamic)s.getDyn(t-3); } catch { }
-			try { jumpBack= (OldMobSkill)(dynamic)s.getDyn(t-4); } catch { }
-		}
+		jumpBack = Utils.FindOldSkill(this, "jumpBack");
+		chain1 = Utils.FindOldSkill(this, "chain 1");
+		chain2 = Utils.FindOldSkill(this, "chain 2");
+		rampage = Utils.FindOldSkill(this, "rampage");
 		((Entity)this).set_team(dc.pr.Game.Class.ME.curLevel.teamHero);
 		inst = this; PlayableMOB.activeMonster = (Entity)this;
 	}
+
+	public override void behaviourAi() { }
 
 	public override void fixedUpdate()
 	{
 		base.fixedUpdate();
 		if (!PlayableMOB.config.Value.enabled) return;
-		if (Utils.pressed(keys["skill1"]) && jumpBack != null) { jumpBack.coolDownF = 0; jumpBack.prepare(null); }
-		if (Utils.pressed(keys["skill2"]) && chain1 != null)   { chain1.coolDownF = 0; chain1.prepare(null); }
-		if (Utils.pressed(keys["skill3"]) && chain2 != null)   { chain2.coolDownF = 0; chain2.prepare(null); }
-		if (Utils.pressed(keys["skill4"]) && rampage != null)  { rampage.coolDownF = 0; rampage.prepare(null); }
-		MonsterMovement.Apply((Entity)this, this, keys, ref jhf);
+		if (jumpBack != null && SkillInput.Take(this, 1)) { Utils.PreparePlayerSkill(jumpBack); }
+		if (chain1 != null && SkillInput.Take(this, 2))   { Utils.PreparePlayerSkill(chain1); }
+		if (chain2 != null && SkillInput.Take(this, 3))   { Utils.PreparePlayerSkill(chain2); }
+		if (rampage != null && SkillInput.Take(this, 4))  { Utils.PreparePlayerSkill(rampage); }
+		MonsterMovement.Apply(this, keys, ref jumpMovement);
 	}
 	public override void destroy() { inst = null; base.destroy(); }
 }

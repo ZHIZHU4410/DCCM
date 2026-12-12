@@ -16,12 +16,12 @@ public class HeroMage360 : Mage360
 {
 	private MobState curState = MobState.Idle;
 	private double stateCd = 0.0;
-	private int jumpHoldFrames = 0;
+	private MonsterMovement.JumpState jumpMovement;
 
 	public static HeroMage360? inst { get; private set; }
 	public Dictionary<string, KeyBind> keys => PlayableMOB.config.Value.enforcer.bindings;
 
-	private OldMobSkill? shootSkill;
+	private OldSkill? shootSkill;
 
 	public static void create(Hero hero)
 	{
@@ -47,7 +47,7 @@ public class HeroMage360 : Mage360
 	{
 		curState = MobState.Idle;
 		stateCd = 0.0;
-		jumpHoldFrames = 0;
+		jumpMovement = default;
 		if (shootSkill != null) shootSkill.coolDownF = 0.0;
 		if (base.dodge != null) base.dodge.coolDownF = 0.0;
 	}
@@ -66,17 +66,7 @@ public class HeroMage360 : Mage360
 	public void playerInit()
 	{
 
-		// Get shoot skill from end of oldSkills array
-		if (base.oldSkills != null)
-		{
-			dynamic skills = base.oldSkills;
-			int total = 0;
-			try { total = ((dynamic)skills).length; } catch { }
-			if (total >= 3)
-			{
-				try { shootSkill = (OldMobSkill)(dynamic)skills.getDyn(total - 1); } catch { }
-			}
-		}
+		shootSkill = Utils.FindOldSkill(this, "shoot");
 
 		// Set team
 		((Entity)this).set_team(dc.pr.Game.Class.ME.curLevel.teamHero);
@@ -102,6 +92,8 @@ public class HeroMage360 : Mage360
 		PlayableMOB.activeMonster = (Entity)this;
 	}
 
+	public override void behaviourAi() { }
+
 	public override void fixedUpdate()
 	{
 		base.fixedUpdate();
@@ -118,18 +110,16 @@ public class HeroMage360 : Mage360
 			if (stateCd <= 0.0) reset();
 		}
 
-		if (Utils.pressed(keys["skill1"]) || Utils.pressed(keys["skill2"]))
-		{
-			if (shootSkill != null) shootSkill.coolDownF = 0.0;
-			if (base.dodge != null) base.dodge.coolDownF = 0.0;
-		}
-
 		if (curState == MobState.Idle)
 		{
-			if (Utils.pressed(keys["skill1"]) && shootSkill != null)
-				shootSkill.prepare(null);
-			if (Utils.pressed(keys["skill2"]) && base.dodge != null)
-				base.dodge.prepare(null);
+			if (shootSkill != null && SkillInput.Take(this, 1))
+			{
+				Utils.PreparePlayerSkill(shootSkill);
+			}
+			if (base.dodge != null && SkillInput.Take(this, 2))
+			{
+				Utils.PreparePlayerSkill(base.dodge);
+			}
 		}
 
 		if (!((Entity)this).moveBlocked())
@@ -138,11 +128,7 @@ public class HeroMage360 : Mage360
 			else if (Utils.held(keys["left"])) { ((Entity)this).dir = -1; ((Entity)this).dx = -0.15 * base.getMoveSpeedMul(); }
 		}
 
-		bool onGround = ((Entity)this).cy == ((Entity)this)._level.map.getGroundY(((Entity)this).cx, ((Entity)this).cy);
-		if (Utils.pressed(keys["jump"]) && onGround) { ((Entity)this).dy = -0.5; jumpHoldFrames = 8; }
-		if (Utils.held(keys["jump"]) && jumpHoldFrames > 0 && ((Entity)this).dy < 0.0) { ((Entity)this).dy = ((Entity)this).dy - 0.06; jumpHoldFrames--; }
-		if (!Utils.held(keys["jump"])) jumpHoldFrames = 0;
-		if (Utils.held(keys["down"]) && onGround) ((Entity)this).dx = 0.0;
+		MonsterMovement.ApplyJump(this, keys, ref jumpMovement, !moveBlocked());
 	}
 
 	public override void onDie()

@@ -6,11 +6,11 @@ namespace PlayableMOB;
 
 public class HeroTick : Tick
 {
-	private int jhf;
+	private MonsterMovement.JumpState jumpMovement;
 	public static HeroTick? inst { get; private set; }
 	public Dictionary<string, KeyBind> keys => PlayableMOB.config.Value.enforcer.bindings;
 
-	private OldMobSkill? highSlash, followHigh, longSlash, followLong, jumpOver;
+	private OldSkill? highSlash, followHigh, longSlash, followLong, jumpOver;
 
 	public static void create(Hero h)
 	{
@@ -26,27 +26,27 @@ public class HeroTick : Tick
 
 	public void playerInit()
 	{
-		if (base.oldSkills != null) { dynamic s = base.oldSkills; int t = ((dynamic)s).length;
-			try { jumpOver   = (OldMobSkill)(dynamic)s.getDyn(t-1); } catch { }
-			try { followLong = (OldMobSkill)(dynamic)s.getDyn(t-2); } catch { }
-			try { longSlash  = (OldMobSkill)(dynamic)s.getDyn(t-3); } catch { }
-			try { followHigh = (OldMobSkill)(dynamic)s.getDyn(t-4); } catch { }
-			try { highSlash  = (OldMobSkill)(dynamic)s.getDyn(t-5); } catch { }
-		}
+		highSlash = Utils.FindOldSkill(this, "highSlash");
+		followHigh = Utils.FindOldSkill(this, "followUp_highSlash");
+		longSlash = Utils.FindOldSkill(this, "longSlash");
+		followLong = Utils.FindOldSkill(this, "followUp_longSlash");
+		jumpOver = Utils.FindOldSkill(this, "jumpOver");
 		((Entity)this).set_team(dc.pr.Game.Class.ME.curLevel.teamHero);
 		inst = this; PlayableMOB.activeMonster = (Entity)this;
 	}
+
+	public override void behaviourAi() { }
 
 	public override void fixedUpdate()
 	{
 		base.fixedUpdate();
 		if (!PlayableMOB.config.Value.enabled) return;
-		if (Utils.pressed(keys["skill1"]) && highSlash != null)  { highSlash.coolDownF = 0; highSlash.prepare(null); }
-		if (Utils.pressed(keys["skill2"]) && followHigh != null) { followHigh.coolDownF = 0; followHigh.prepare(null); }
-		if (Utils.pressed(keys["skill3"]) && longSlash != null)  { longSlash.coolDownF = 0; longSlash.prepare(null); }
-		if (Utils.pressed(keys["skill4"]) && followLong != null) { followLong.coolDownF = 0; followLong.prepare(null); }
-		if (Utils.pressed(keys["skill5"]) && jumpOver != null)   { jumpOver.coolDownF = 0; jumpOver.prepare(null); }
-		MonsterMovement.Apply((Entity)this, this, keys, ref jhf);
+		if (highSlash != null && SkillInput.Take(this, 1))  { Utils.PreparePlayerSkill(highSlash); }
+		if (followHigh != null && SkillInput.Take(this, 2)) { Utils.PreparePlayerSkill(followHigh); }
+		if (longSlash != null && SkillInput.Take(this, 3))  { Utils.PreparePlayerSkill(longSlash); }
+		if (followLong != null && SkillInput.Take(this, 4)) { Utils.PreparePlayerSkill(followLong); }
+		if (jumpOver != null && SkillInput.Take(this, 5))   { Utils.PreparePlayerSkill(jumpOver); }
+		MonsterMovement.Apply(this, keys, ref jumpMovement);
 	}
 	public override void destroy() { inst = null; base.destroy(); }
 }

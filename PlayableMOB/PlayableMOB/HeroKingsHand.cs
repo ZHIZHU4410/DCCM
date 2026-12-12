@@ -31,7 +31,7 @@ public class HeroKingsHand : KingsHand
 	private bool canTurn = true, canMove = true;
 	private MobState curState = MobState.Idle;
 	private double stateCd;
-	private int jumpHoldFrames;
+	private MonsterMovement.JumpState jumpMovement;
 	private int errLogCd;
 	private bool shieldDashActive;
 	private int shieldFxCd;
@@ -75,7 +75,7 @@ public class HeroKingsHand : KingsHand
 			((Entity)m).init();
 			Utils.log("HeroKingsHand created at " + ((Entity)m).cx + "," + ((Entity)m).cy
 				+ " dmgTier=" + Utils.DamageTier() + " lifeTier=" + Utils.LifeTier()
-				+ " scrolls=" + (dc.pr.Game.Class.ME.hero.brutalityTier + dc.pr.Game.Class.ME.hero.tacticTier + dc.pr.Game.Class.ME.hero.survivalTier));
+				+ " mapScrolls=" + Utils.MapScrollCount());
 		}
 		catch (Exception ex)
 		{
@@ -397,14 +397,14 @@ public class HeroKingsHand : KingsHand
 
 		if (curState == MobState.Idle)
 		{
-			if (Utils.pressed(keys["skill1"])) TryUse("J/ccCircle1", circleSlash);
-			if (Utils.pressed(keys["skill2"])) TryUse("K/ccCharge1", charge);
-			if (Utils.pressed(keys["skill3"])) TryUse("L/ccHeavy1", heavySlash);
-			if (Utils.pressed(keys["skill4"])) TryUse("U/ccStomp1", stomp);
-			if (Utils.pressed(keys["skill5"])) TryUse("I/globalStomp", groundStomp);
-			if (Key.Class.isPressed.Invoke(72)) TryUseShieldCharge();
-			if (Key.Class.isPressed.Invoke(88)) TryUse("X/grenade", grenade);
-			if (Key.Class.isPressed.Invoke(67)) TryUse("C/castMegaBomb", megaBomb);
+			if (SkillInput.Take(this, 1)) TryUse("J/ccCircle1", circleSlash);
+			if (SkillInput.Take(this, 2)) TryUse("K/ccCharge1", charge);
+			if (SkillInput.Take(this, 3)) TryUse("L/ccHeavy1", heavySlash);
+			if (SkillInput.Take(this, 4)) TryUse("U/ccStomp1", stomp);
+			if (SkillInput.Take(this, 5)) TryUse("I/globalStomp", groundStomp);
+			if (SkillInput.Take(this, 6)) TryUseShieldCharge();
+			if (SkillInput.Take(this, 7)) TryUse("X/grenade", grenade);
+			if (SkillInput.Take(this, 8)) TryUse("C/castMegaBomb", megaBomb);
 		}
 
 		// Movement
@@ -415,11 +415,7 @@ public class HeroKingsHand : KingsHand
 		}
 
 		// Jump with hold mechanic
-		bool onGround = ((Entity)this).cy == ((Entity)this)._level.map.getGroundY(((Entity)this).cx, ((Entity)this).cy);
-		if (Utils.pressed(keys["jump"]) && onGround && canMove) { ((Entity)this).dy = -0.5; jumpHoldFrames = 8; }
-		if (Utils.held(keys["jump"]) && jumpHoldFrames > 0 && ((Entity)this).dy < 0) { ((Entity)this).dy -= 0.06; jumpHoldFrames--; }
-		if (!Utils.held(keys["jump"])) jumpHoldFrames = 0;
-		if (Utils.held(keys["down"]) && onGround) ((Entity)this).dx = 0;
+		MonsterMovement.ApplyJump(this, keys, ref jumpMovement, canMove && !moveBlocked());
 	}
 
 	private void TryUse(string label, OldMobSkill? sk)
@@ -431,12 +427,11 @@ public class HeroKingsHand : KingsHand
 			return;
 		}
 		bool ready = sk.isReady();
-		sk.coolDownF = 0;
 		// Use the same target-aiming path as the AI's queued hits
 		// (prepareOnOwnerTarget forces the attack area onto the target and
 		// sets chargeArea). Plain prepare() leaves the area unaimed, which is
 		// why the player-triggered first hit of a chain dealt no damage.
-		bool ok = sk.prepareOnOwnerTarget(true, null);
+		bool ok = Utils.PreparePlayerSkill(sk, aimAtOwnerTarget: true);
 		Utils.log("HeroKingsHand: " + label + " pressed -> ready=" + ready
 			+ " prepared=" + ok + " active=" + sk.active
 			+ " cd=" + sk.coolDownF + " charge=" + sk.chargeF);

@@ -12,11 +12,11 @@ namespace PlayableMOB;
 
 public class HeroGolem : Golem
 {
-	private int jumpHoldFrames;
+	private MonsterMovement.JumpState jumpMovement;
 	public static HeroGolem? inst { get; private set; }
 	public Dictionary<string, KeyBind> keys => PlayableMOB.config.Value.enforcer.bindings;
 
-	private OldMobSkill? punchSkill, teleSkill, stunSkill;
+	private OldSkill? punchSkill, teleSkill, stunSkill;
 
 	public static void create(Hero hero)
 	{
@@ -24,6 +24,8 @@ public class HeroGolem : Golem
 		{
 			var m = new HeroGolem(dc.pr.Game.Class.ME.curLevel, ((Entity)hero).cx, ((Entity)hero).cy, Utils.DamageTier(), Utils.LifeTier());
 			((Entity)m).dir = ((Entity)hero).dir;
+			// The native init only registers stunGround for the angry variant.
+			m.isAngry = true;
 			((Entity)m).init();
 			m.playerInit();
 		}
@@ -33,32 +35,26 @@ public class HeroGolem : Golem
 
 	public void playerInit()
 	{
-		Utils.mobInit((dc.en.Mob)this);
-		if (base.oldSkills != null)
-		{
-			dynamic s = base.oldSkills;
-			int t = 0; try { t = ((dynamic)s).length; } catch { }
-			try { punchSkill = (OldMobSkill)(dynamic)s.getDyn(t - 3); } catch { }
-			try { teleSkill  = (OldMobSkill)(dynamic)s.getDyn(t - 2); } catch { }
-			try { stunSkill  = (OldMobSkill)(dynamic)s.getDyn(t - 1); } catch { }
-		}
+		punchSkill = Utils.FindOldSkill(this, "megaPunch");
+		teleSkill = Utils.FindOldSkill(this, "teleport");
+		stunSkill = Utils.FindOldSkill(this, "stunGround");
 		((Entity)this).set_team(dc.pr.Game.Class.ME.curLevel.teamHero);
-		Hijack(punchSkill); Hijack(teleSkill); Hijack(stunSkill);
 		inst = this; PlayableMOB.activeMonster = (Entity)this;
 	}
 
-	static void Hijack(OldMobSkill? sk) { if (sk == null) return; var o = sk.dynOnExecute; sk.dynOnExecute = r => o?.Invoke(r); }
+
+	public override void behaviourAi() { }
 
 	public override void fixedUpdate()
 	{
 		base.fixedUpdate();
 		if (!PlayableMOB.config.Value.enabled) return;
 
-		if (Utils.pressed(keys["skill1"]) && punchSkill != null) { punchSkill.coolDownF = 0; punchSkill.prepare(null); }
-		if (Utils.pressed(keys["skill2"]) && teleSkill != null)  { teleSkill.coolDownF = 0; teleSkill.prepare(null); }
-		if (Utils.pressed(keys["skill3"]) && stunSkill != null)  { stunSkill.coolDownF = 0; stunSkill.prepare(null); }
+		if (punchSkill != null && SkillInput.Take(this, 1)) { Utils.PreparePlayerSkill(punchSkill); }
+		if (teleSkill != null && SkillInput.Take(this, 2))  { Utils.PreparePlayerSkill(teleSkill); }
+		if (stunSkill != null && SkillInput.Take(this, 3))  { Utils.PreparePlayerSkill(stunSkill); }
 
-		MonsterMovement.Apply((Entity)this, this, keys, ref jumpHoldFrames);
+		MonsterMovement.Apply(this, keys, ref jumpMovement);
 	}
 
 	public override void destroy() { inst = null; base.destroy(); }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using HaxeProxy.Runtime;
 using ModCore;
+using ModCore.Events.Interfaces.Game;
 using ModCore.Events.Interfaces.Game.Hero;
 using ModCore.Menu;
 using ModCore.Mods;
@@ -14,12 +15,20 @@ using dc.en;
 using dc.en.hero;
 using dc.level;
 using dc.pr;
+using dc.tool;
+using Game = dc.pr.Game;
+using Key = dc.hxd.Key;
 
 namespace PlayableMOB;
 
-public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave, IOnAfterLoadingSave
+public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave, IOnAfterLoadingSave,
+	IOnFrameUpdate, IOnGameExit
 {
-	private bool overridden = false;
+	private Hero? overriddenHero;
+	private MonsterPicker? picker;
+	private Game? pickerRequest;
+	private (dc.ui.Options Menu, dc.ui.OptionWidget Row, dc.ui.Text Label)? pickerKeyCapture;
+	private readonly HashSet<int> pickerKeysDown = new();
 
 	public static PlayableMOB? inst { get; private set; }
 	public static Config<Configs> config { get; } = new Config<Configs>("PlayableMOB");
@@ -27,7 +36,7 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 	// Active monster tracking — each Hero class sets this in create() and clears in destroy()
 	public static Entity? activeMonster;
 
-	// 怪物注册表（按类型分组排列，顺序即切换顺序，分类参考 res/data.cdb 的 group）
+	// 怪物注册表（按类型分组排列，分类参考 res/data.cdb 的 group）
 	// —— 普通怪（group 0-3，索引 0..14，共 15 个）——
 	private static readonly List<Action<Hero>> monsterFactories = new()
 	{
@@ -51,7 +60,7 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 		HeroMedusa.create,
 		HeroAxeStatue.create,
 		HeroTick.create,
-		// —— BOSS（group 5，索引 19..27，共 9 个）——
+	// —— BOSS（group 5，索引 19..29，共 11 个）——
 		HeroKingsHand.create,
 		HeroQueen.create,
 		HeroDooku.create,
@@ -100,13 +109,22 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 		"DookuBeast",
 	};
 
-	// 怪物中文名（仅用于设置菜单显示，便于辨认）
+	// 怪物中文名
 	private static readonly List<string> monsterNamesCn = new()
 	{
 		"盾斧", "360法师", "盾牌兵", "轰炸机", "魔像", "胖子僵尸", "撼地者", "践踏者",
 		"狂暴者", "仲裁者", "图书管理员", "连击者", "吸尘器", "投掷者", "自爆蝙蝠",
 		"宝箱怪", "美杜莎", "斧头雕像", "蜱虫",
-		"国王之手", "女王", "德古拉", "死神", "稻草人", "收藏家", "时间守护者", "看守者", "巨人",
+		"国王之手", "女王", "德古拉", "死神", "稻草人", "收藏家", "时光守护者", "看守者", "巨人",
+		"肿胀眼魔", "德古拉（二阶段）",
+	};
+
+	private static readonly string[] monsterPortraitIds =
+	{
+		"Enforcer", "Mage360", "Shield", "Bomber", "Golem", "FatZombie", "Earthquaker", "Stomper",
+		"Rampager", "Arbiter", "Librarian", "Comboter", "U28_VacuumCleaner", "Hurler", "BatKamikaze",
+		"ShopMimic", "Medusa", "AxeStatue", "Tick", "KingsHand", "Queen", "Dooku", "Death",
+		"GardenerBoss", "Collector", "TimeKeeper", "Behemoth", "Giant", "Beholder", "DookuBeast",
 	};
 
 	// 设置菜单分类：分类名 -> 在 monsterFactories 中的起止索引（前闭后开）
@@ -114,10 +132,10 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 	{
 		("普通怪", 0, 15),
 		("特殊怪", 15, 19),
-		("BOSS", 19, 30),
+		("Boss", 19, 30),
 	};
 
-	// 每个 BOSS 的技能键位介绍（索引 0..8 对应 BOSS 分类内的第 0..8 个，即怪物索引 19..27）
+	// Boss 技能说明按注册顺序排列。
 	private static readonly string[] bossSkillDocs = new string[]
 	{
 		"技能：J圆斩 K冲锋 L重斩 U践踏 I地裂 H盾冲 X手雷 C大炸弹",
@@ -126,9 +144,11 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 		"技能：J镰刀连击 K大镰下劈 L大镰上挑 U掷镰 I魂弹 H魂爆 X魂终极",
 		"技能：J锄头 K叉子 L镰刀A U镰刀B I铲子 H上铲 X藤蔓 C践踏",
 		"技能：J冲刺 K旋转 L激光 U践踏 I火墙",
-		"技能：J前斩 K冲刺 L钩爪 I重击 H手里剑 X烟雾弹+升级斩",
+		"技能：J前斩 K冲刺 L暴击钩爪 I暴击重击 H手里剑 X烟雾弹+环形飞镖",
 		"技能：J普攻 K冲击波 L跳砸 U火焰护甲",
 		"技能：J激光",
+		"技能：J冲刺 K尖刺 L召唤触手 U强化尖刺 I冲击波",
+		"技能：J火球 K点燃 L头部激光 U追踪激光 I墙岩 H践踏 X抓取 C蝙蝠弹幕",
 	};
 
 	/// <summary>Returns true if the monster at the given index is enabled (defaults to true).</summary>
@@ -137,17 +157,6 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 		if (index < 0 || index >= monsterNames.Count) return false;
 		string name = monsterNames[index];
 		return !config.Value.monsterEnabled.TryGetValue(name, out bool en) || en;
-	}
-
-	/// <summary>Finds the next enabled monster index in the given direction, wrapping around.</summary>
-	private static int FindNextEnabled(int start, int direction)
-	{
-		for (int i = 1; i < MonsterCount; i++)
-		{
-			int idx = (start + direction * i + MonsterCount) % MonsterCount;
-			if (IsMonsterEnabled(idx)) return idx;
-		}
-		return start; // all disabled — stay put
 	}
 
 	private static int currentIndex = 0;
@@ -162,7 +171,79 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 
 	public override void Initialize()
 	{
+		var bindings = config.Value.enforcer.bindings;
+		if (bindings.Remove("cyclePrev") | bindings.Remove("cycleNext")) SavePickerSettings();
+		Hook_Game.update += CaptureSkillInput;
+		Hook_Level.registerEntity += RegisterEntity;
+		Hook_Level.onDispose += OnLevelDispose;
+		Hook__Save.syncGameData += SyncGameData;
+		dc.hxd.Hook__Key.onEvent += OnKeyEvent;
+		TimeKeeperCombat.Install();
 		((Module)this).Logger.Information("PlayableMOB mod initialized");
+	}
+
+	private static dc.en.Mob? InputOwner(dc.pr.Game? game)
+	{
+		if (game?.curLevel is not { } level || level.destroyed || game.paused || game.hero?._level != level
+			|| inst?.pickerRequest == game
+			|| !config.Value.enabled || activeMonster is not dc.en.Mob { destroyed: false } mob || mob._level != level)
+			return null;
+		return mob;
+	}
+
+	private static void OnLevelDispose(Hook_Level.orig_onDispose orig, Level level)
+	{
+		if (inst?.picker?.Level == level) inst.ClosePicker();
+		if (activeMonster?._level == level) DetachCurrent();
+		if (inst?.overriddenHero?._level == level) inst.enableHero();
+		CollectPlayerForms(level);
+		orig(level);
+	}
+
+	private static bool IsPlayerForm(Entity? entity) =>
+		entity is dc.en.Mob && entity.GetType().Assembly == typeof(PlayableMOB).Assembly;
+
+	private static void RegisterEntity(Hook_Level.orig_registerEntity orig, Level level, Entity entity)
+	{
+		orig(level, entity);
+		// Player forms have no native Hxbit class ID. Keep their gameplay registration.
+		if (IsPlayerForm(entity)) level.savedEntities.remove(entity);
+	}
+
+	private static void SyncGameData(Hook__Save.orig_syncGameData orig, User user, GameData data, Game game)
+	{
+		inst?.ReleaseForSave(game);
+		orig(user, data, game);
+	}
+
+	private static void OnKeyEvent(dc.hxd.Hook__Key.orig_onEvent orig, dc.hxd.Event e)
+	{
+		var kind = e.kind.Index;
+		if (kind == dc.hxd.EventKind.Indexes.EFocusLost)
+		{
+			SkillInput.Clear();
+			inst?.pickerKeysDown.Clear();
+			if (inst != null) inst.pickerRequest = null;
+		}
+		if (kind == dc.hxd.EventKind.Indexes.EKeyUp && inst?.pickerKeysDown.Remove(e.keyCode) == true) return;
+		if (kind == dc.hxd.EventKind.Indexes.EKeyDown || kind == dc.hxd.EventKind.Indexes.EPush)
+		{
+			int key = kind == dc.hxd.EventKind.Indexes.EKeyDown ? e.keyCode : e.button;
+			if (kind == dc.hxd.EventKind.Indexes.EKeyDown && inst?.HandlePickerKeyDown(key) == true) return;
+			if (key >= 0 && InputOwner(Game.Class.ME) is { } owner && !Key.Class.isDown.Invoke(key))
+				SkillInput.RecordPress(owner, key);
+		}
+		orig(e);
+	}
+
+	private static void CaptureSkillInput(Hook_Game.orig_update orig, dc.pr.Game game)
+	{
+		var owner = InputOwner(game);
+		if (owner != null && Utils.UsesMonsterTargeting(owner)
+			&& (owner.aTarget == null || owner.aTarget.destroyed || owner.aTarget.life <= 0))
+			Utils.SetMonsterTarget(owner, null);
+		SkillInput.Capture(owner);
+		orig(game);
 	}
 
 	public string GetName() => "Playable MOB";
@@ -185,6 +266,8 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 			StringUtils.AsHaxeString("Play as both mob and Beheaded"),
 			(HlFunc<bool>)delegate { config.Value.enforcer.overrideHero = !config.Value.enforcer.overrideHero; return !config.Value.enforcer.overrideHero; },
 			new Ref<bool>(ref flag), ((dc.ui.OptionsBase)options).scrollerFlow);
+
+		AddPickerKeySetting(options);
 
 		// ── 按类型分组的怪物开关 ──
 		foreach (var cat in monsterCategories)
@@ -223,21 +306,168 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 		((dc.ui.OptionsBase)options).updateScroller();
 	}
 
-	private void disableHero()
+	private void AddPickerKeySetting(dc.ui.Options options)
 	{
-		Hero hero = dc.pr.Game.Class.ME.hero;
+		pickerKeyCapture = null;
+		var row = options.addSimpleWidget("变身面板按键".AsHaxeString(), null!, (HlAction)(() => { }),
+			Ref<int>.In(0), options.scrollerFlow);
+		var label = Assets.Class.makeText.Invoke(PickerKeyLabel(), null, true, row);
+		row.onValidate = (HlAction)(() =>
+		{
+			pickerKeyCapture = (options, row, label);
+			label.set_text("按下新按键（Esc 取消）".AsHaxeString());
+		});
+		row.onUpdate = (HlAction)(() =>
+		{
+			if (pickerKeyCapture is { } capture && capture.Row == row && !IsCapturingPickerKey(capture))
+			{
+				pickerKeyCapture = null;
+				label.set_text(PickerKeyLabel());
+			}
+		});
+	}
+
+	private static bool IsCapturingPickerKey((dc.ui.Options Menu, dc.ui.OptionWidget Row, dc.ui.Text Label) capture) =>
+		!capture.Menu.destroyed && dc.ui.Options.Class.ME == capture.Menu && capture.Row.parent != null
+		&& capture.Menu.curWidgetId == capture.Menu.widgets.indexOf(capture.Row, null);
+
+	private static dc.String PickerKeyLabel()
+	{
+		int key = config.Value.monsterPickerKey;
+		if (key is >= '0' and <= '9') return ((char)key).ToString().AsHaxeString();
+		string name = Enum.IsDefined((ConsoleKey)key) ? ((ConsoleKey)key).ToString() : $"键码 {key}";
+		return name.AsHaxeString();
+	}
+
+	private static void SavePickerSettings()
+	{
+		try { config.Save(); }
+		catch (Exception ex) { Utils.log("PlayableMOB: could not save key settings: " + ex.Message); }
+	}
+
+	private bool HandlePickerKeyDown(int key)
+	{
+		if (pickerKeysDown.Contains(key)) return true;
+		if (key <= 0 || Key.Class.isDown.Invoke(key)) return false;
+
+		if (pickerKeyCapture is { } capture && IsCapturingPickerKey(capture))
+		{
+			pickerKeyCapture = null;
+			if (key != 27)
+			{
+				config.Value.monsterPickerKey = key;
+				SavePickerSettings();
+			}
+			capture.Label.set_text(PickerKeyLabel());
+		}
+		else if (picker != null)
+		{
+			if (!picker.HandleKey(key)) return false;
+		}
+		else
+		{
+			var game = Game.Class.ME;
+			if (key != config.Value.monsterPickerKey || !CanOpenPicker(game)) return false;
+			pickerRequest = game;
+		}
+
+		pickerKeysDown.Add(key);
+		return true;
+	}
+
+	private static bool CanOpenPicker(Game? game) =>
+		config.Value.enabled && game is { destroyed: false, paused: false, curLevel: { destroyed: false } level,
+			hero: { destroyed: false, life: > 0 } hero }
+		&& hero._level == level && !Main.Class.ME.isLoading && !game.hasCinematic();
+
+	void IOnFrameUpdate.OnFrameUpdate(double dt)
+	{
+		try
+		{
+			if (picker is { } open)
+			{
+				bool sameContext = config.Value.enabled && Game.Class.ME == open.Game && !open.Game.destroyed
+					&& !Main.Class.ME.isLoading && open.Game.curLevel == open.Level && !open.Level.destroyed
+					&& open.Game.hero == open.Hero && open.Hero._level == open.Level && !open.Hero.destroyed && open.Hero.life > 0;
+				if (!sameContext || !open.Game.paused)
+				{
+					ClosePicker();
+					return;
+				}
+				if (!open.CloseRequested)
+				{
+					open.Update();
+					return;
+				}
+
+				ClosePicker();
+				if (open.ConfirmedIndex is int index && CanOpenPicker(open.Game))
+					TransformInto(open.Hero, index);
+			}
+			else if (pickerRequest is { } game)
+			{
+				pickerRequest = null;
+				if (game == Game.Class.ME && CanOpenPicker(game)) OpenPicker(game);
+			}
+		}
+		catch (Exception ex)
+		{
+			Utils.log("PlayableMOB: monster picker failed: " + ex);
+			ClosePicker();
+		}
+	}
+
+	private void OpenPicker(Game game)
+	{
+		var entries = new List<MonsterPicker.Entry>();
+		foreach (var (category, start, end) in monsterCategories)
+		{
+			for (int i = start; i < end; i++)
+			{
+				if (!IsMonsterEnabled(i)) continue;
+				int docIdx = i - monsterCategories[2].Start;
+				string? skills = (uint)docIdx < (uint)bossSkillDocs.Length ? bossSkillDocs[docIdx] : null;
+				entries.Add(new MonsterPicker.Entry(i, monsterNamesCn[i], category, monsterPortraitIds[i], skills));
+			}
+		}
+
+		picker = new MonsterPicker(game, game.curLevel, game.hero, entries, currentIndex);
+		SkillInput.Clear();
+		game.modalPause(Ref<bool>.In(false));
+		dc.hxd.System.Class.setCursor.Invoke(new dc.hxd.Cursor.Default());
+	}
+
+	private void ClosePicker()
+	{
+		pickerRequest = null;
+		var open = picker;
+		picker = null;
+		if (open == null) return;
+		try { open.Dispose(); }
+		finally
+		{
+			if (open.Game == Game.Class.ME && !open.Game.destroyed && open.Game.paused) open.Game.resume();
+		}
+	}
+
+	void IOnGameExit.OnGameExit() => ClosePicker();
+
+	private void disableHero(Hero hero)
+	{
 		((Entity)hero).visible = false;
 		hero.heroHead.heroHasHead = false;
 		hero.controller.manualLock = true;
 		((Entity)hero).setAffectS(5, 99999.0, Ref<double>.Null, (bool?)null);
 		bool hasEntityTouchChecks = ((Entity)hero).hasEntityTouchChecks;
 		((Entity)hero).disableAllPhysics(new Ref<bool>(ref hasEntityTouchChecks));
-		overridden = true;
+		overriddenHero = hero;
 	}
 
 	private void enableHero()
 	{
-		Hero hero = dc.pr.Game.Class.ME.hero;
+		var hero = overriddenHero;
+		overriddenHero = null;
+		if (hero == null || hero.destroyed || hero._level == null) return;
 		((Entity)hero).visible = true;
 		hero.heroHead.heroHasHead = true;
 		hero.controller.manualLock = false;
@@ -245,7 +475,6 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 		((Entity)hero).set_sprAlpha(1.0);
 		bool hasEntityTouchChecks = ((Entity)hero).hasEntityTouchChecks;
 		((Entity)hero).enableAllPhysics(new Ref<bool>(ref hasEntityTouchChecks));
-		overridden = false;
 	}
 
 	private void heroTrack(Entity? e)
@@ -267,8 +496,16 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 
 	private static void DestroyCurrent()
 	{
-		activeMonster?.destroy();
+		var monster = DetachCurrent();
+		if (monster is { destroyed: false, _level: { destroyed: false } }) monster.destroy();
+	}
+
+	private static Entity? DetachCurrent()
+	{
+		var monster = activeMonster;
 		activeMonster = null;
+		SkillInput.Clear();
+		return monster;
 	}
 
 	private static void CreateByIndex(Hero hero, int index)
@@ -281,80 +518,137 @@ public class PlayableMOB : ModBase, IOnHeroUpdate, IModMenu, IOnBeforeSavingSave
 			try
 			{
 				monsterFactories[index](hero);
+				if (AnyAlive && activeMonster is dc.en.Mob mob && Utils.UsesMonsterTargeting(mob))
+				{
+					Utils.SetSkillsManual(mob);
+					mob.resetQueuedOldSkill();
+					mob.isOutOfGame = false;
+					Utils.SetMonsterTarget(mob, null);
+				}
+				if (AnyAlive) currentIndex = index;
 			}
 			catch (Exception ex)
 			{
 				((Module)inst!).Logger.Error($"Failed to create monster at index {index}: {ex.Message}");
-				// Skip to next monster on failure
-				currentIndex = (index + 1) % MonsterCount;
 			}
 		}
 	}
 
-	// ------------------------------------------------------------------
-	// Save safety: a custom mod entity (e.g. HeroKingsHand) has no hxbit
-	// CLID, so serializing it into a save file makes HxbitModule abort the
-	// game to protect the save. Destroy the active monster before any save
-	// so the transformation never leaks into the save data.
-	// ------------------------------------------------------------------
+	// The transition snapshot enters through syncGameData before the save event.
 	void IOnBeforeSavingSave.OnBeforeSavingSave(IOnBeforeSavingSave.EventData data)
 	{
-		if (AnyAlive)
+		if (Game.Class.ME is { } game && game.user == data.Data) ReleaseForSave(game);
+	}
+
+	private void ReleaseForSave(Game game)
+	{
+		if (picker?.Game == game) ClosePicker();
+		var formLevel = activeMonster?._level;
+		try
 		{
-			Utils.log("PlayableMOB: destroying active monster before save");
-			DestroyCurrent();
+			if (formLevel?.game == game)
+			{
+				Utils.log("PlayableMOB: releasing active monster before save snapshot");
+				DestroyCurrent();
+			}
 		}
-		if (overridden) enableHero();
+		finally
+		{
+			if (overriddenHero?._level?.game == game) enableHero();
+		}
+
+		// Destroy queues disposal. Finish it before Hxbit walks the saved teams.
+		if (formLevel?.game == game) PrepareLevelForSave(formLevel);
+		var currentLevel = game.curLevel;
+		if (currentLevel != null && currentLevel != formLevel) PrepareLevelForSave(currentLevel);
+		if (game.subLevels is { } levels)
+		{
+			for (int i = 0; i < levels.length; i++)
+				if (levels.getDyn(i) is Level level && level != formLevel && level != currentLevel)
+					PrepareLevelForSave(level);
+		}
+	}
+
+	private static void PrepareLevelForSave(Level level)
+	{
+		if (level.destroyed) return;
+		if (IsPlayerForm(level.boss)) level.boss = null!;
+
+		// A failed spawn may have registered an entity before assigning activeMonster.
+		var entities = level.entities;
+		for (int i = entities.length - 1; i >= 0; i--)
+			if (entities.getDyn(i) is Entity { destroyed: false } entity && IsPlayerForm(entity))
+				entity.destroy();
+
+		CollectPlayerForms(level);
+	}
+
+	private static void CollectPlayerForms(Level level)
+	{
+		if (level.destroyed) return;
+		var pending = level.entitiesGC;
+		for (int i = 0; i < pending.length; i++)
+		{
+			if (pending.getDyn(i) is not Entity entity || !IsPlayerForm(entity)) continue;
+			level.runEntitiesGC();
+			return;
+		}
 	}
 
 	void IOnAfterLoadingSave.OnAfterLoadingSave(dc.User data)
 	{
+		ClosePicker();
 		// Never keep a monster reference across a save load; each monster
 		// create() re-checks its own singleton anyway.
-		activeMonster = null;
-		overridden = false;
+		DetachCurrent();
+		overriddenHero = null;
 	}
 
 	void IOnHeroUpdate.OnHeroUpdate(double dt)
 	{
-		Hero hero = dc.pr.Game.Class.ME.hero;
-		if (hero == null || ((Entity)hero)._level == null) return;
-		dc.level.Room roomAt = dc.pr.Game.Class.ME.curLevel.map.getRoomAt(((Entity)hero).cx, ((Entity)hero).cy);
-		if (((dc.libs.Process)dc.pr.Game.Class.ME).paused) return;
+		var game = dc.pr.Game.Class.ME;
+		if (game?.curLevel is not { destroyed: false, map: not null } level || game.paused
+			|| game.hero is not { destroyed: false } hero || hero._level != level) return;
+		if (activeMonster is { } monster && (monster.destroyed || monster._level != level)) DestroyCurrent();
+		if (overriddenHero != null && overriddenHero != hero) enableHero();
 
 		if (config.Value.enforcer.overrideHero)
 		{
-			if (AnyAlive && !overridden) disableHero();
-			else if (!AnyAlive && overridden) enableHero();
+			if (AnyAlive && overriddenHero == null) disableHero(hero);
+			else if (!AnyAlive) enableHero();
 		}
-		else if (overridden) { enableHero(); }
+		else enableHero();
 
-		if (!config.Value.enabled) return;
+		if (!config.Value.enabled)
+		{
+			if (AnyAlive) DestroyCurrent();
+			enableHero();
+			return;
+		}
 
-		// Key 1: previous monster
-		if (Utils.pressed(config.Value.enforcer.bindings["cyclePrev"]))
-		{
-			DestroyCurrent();
-			currentIndex = FindNextEnabled(currentIndex, -1);
-			if (roomAt != null) CreateByIndex(hero, currentIndex);
-			((Entity)hero).set_sprAlpha(1.0);
-		}
-		// Key 2: next monster
-		if (Utils.pressed(config.Value.enforcer.bindings["cycleNext"]))
-		{
-			Utils.log("PlayableMOB: cycleNext pressed, currentIndex=" + currentIndex);
-			DestroyCurrent();
-			currentIndex = FindNextEnabled(currentIndex, 1);
-			if (roomAt != null) CreateByIndex(hero, currentIndex);
-			((Entity)hero).set_sprAlpha(1.0);
-		}
-		// Key P: toggle (destroy or create current)
-		if (Utils.pressed(config.Value.enforcer.bindings["toggle"]))
+		if (pickerRequest == null && Utils.pressed(config.Value.enforcer.bindings["toggle"]))
 		{
 			if (AnyAlive) { DestroyCurrent(); ((Entity)hero).set_sprAlpha(1.0); }
-			else if (roomAt != null && IsMonsterEnabled(currentIndex)) CreateByIndex(hero, currentIndex);
+			else
+			{
+				int index = IsMonsterEnabled(currentIndex)
+					? currentIndex
+					: Enumerable.Range(0, MonsterCount).FirstOrDefault(IsMonsterEnabled, -1);
+				TransformInto(hero, index);
+			}
 		}
 
 		if (activeMonster != null && !activeMonster.destroyed) heroTrack(activeMonster);
+	}
+
+	private static void TransformInto(Hero hero, int index)
+	{
+		if (!IsMonsterEnabled(index) || (index == currentIndex && AnyAlive)
+			|| hero._level?.map?.getRoomAt(hero.cx, hero.cy) == null) return;
+
+		DestroyCurrent();
+		CreateByIndex(hero, index);
+		if (!AnyAlive) inst?.enableHero();
+		hero.set_sprAlpha(1.0);
 	}
 }

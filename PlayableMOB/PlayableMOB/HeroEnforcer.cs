@@ -28,7 +28,7 @@ public class HeroEnforcer : Enforcer
 
 	private double stateCd = 0.0;
 
-	private int jumpHoldFrames = 0;
+	private MonsterMovement.JumpState jumpMovement;
 
 	public static HeroEnforcer? inst { get; private set; }
 
@@ -65,7 +65,7 @@ public class HeroEnforcer : Enforcer
 		canMove = true;
 		curState = MobState.Idle;
 		stateCd = 0.0;
-		jumpHoldFrames = 0;
+		jumpMovement = default;
 		if (shieldBashSkill != null)
 		{
 			shieldBashSkill.coolDownF = 0.0;
@@ -102,21 +102,10 @@ public class HeroEnforcer : Enforcer
 	{
 		Utils.mobInit((dc.en.Mob)this);
 
-		// Get skill references from end of oldSkills array
-		// Base Mob adds aggrTeleport+necromancedTeleport first,
-		// Enforcer's 4 skills are the LAST 4 added
-		if (base.oldSkills != null)
-		{
-			dynamic skills = base.oldSkills;
-			int total = ((dynamic)skills).length;
-			if (total >= 4)
-			{
-				try { shieldBashSkill = (OldMobSkill)(dynamic)skills.getDyn(total - 4); } catch { }
-				try { shieldedSlashSkill = (OldMobSkill)(dynamic)skills.getDyn(total - 3); } catch { }
-				try { shieldlessSlash1Skill = (OldMobSkill)(dynamic)skills.getDyn(total - 2); } catch { }
-				try { shieldlessSlash2Skill = (OldMobSkill)(dynamic)skills.getDyn(total - 1); } catch { }
-			}
-		}
+		shieldBashSkill = Utils.FindOldSkill(this, "shieldBash") as OldMobSkill;
+		shieldedSlashSkill = Utils.FindOldSkill(this, "shieldedSlash") as OldMobSkill;
+		shieldlessSlash1Skill = Utils.FindOldSkill(this, "shieldlessSlash1") as OldMobSkill;
+		shieldlessSlash2Skill = Utils.FindOldSkill(this, "shieldlessSlash2") as OldMobSkill;
 
 		// Hijack canUse: shield skills only when shielded
 		if (shieldBashSkill != null)
@@ -172,6 +161,8 @@ public class HeroEnforcer : Enforcer
 		};
 	}
 
+	public override void behaviourAi() { }
+
 	public override void fixedUpdate()
 	{
 		if (((Entity)this).destroyed) return;
@@ -205,29 +196,16 @@ public class HeroEnforcer : Enforcer
 			}
 		}
 
-		// Clear AI-set cooldowns when player wants to attack
-		if (Utils.pressed(keys["skill1"]) || Utils.pressed(keys["skill2"]))
-		{
-			if (shieldBashSkill != null) shieldBashSkill.coolDownF = 0.0;
-			if (shieldedSlashSkill != null) shieldedSlashSkill.coolDownF = 0.0;
-			if (shieldlessSlash1Skill != null) shieldlessSlash1Skill.coolDownF = 0.0;
-			if (shieldlessSlash2Skill != null) shieldlessSlash2Skill.coolDownF = 0.0;
-		}
-
-		// Player skill activation (only when idle)
 		if (curState == MobState.Idle)
 		{
-			if (Utils.pressed(keys["skill1"]))
+			var slash = base.shielded ? shieldedSlashSkill : shieldlessSlash1Skill;
+			if (slash != null && SkillInput.Take(this, 1))
 			{
-				if (base.shielded && shieldedSlashSkill != null)
-					shieldedSlashSkill.prepare(null);
-				else if (!base.shielded && shieldlessSlash1Skill != null)
-					shieldlessSlash1Skill.prepare(null);
+				Utils.PreparePlayerSkill(slash);
 			}
-
-			if (base.shielded && Utils.pressed(keys["skill2"]) && shieldBashSkill != null)
+			if (base.shielded && shieldBashSkill != null && SkillInput.Take(this, 2))
 			{
-				shieldBashSkill.prepare(null);
+				Utils.PreparePlayerSkill(shieldBashSkill);
 			}
 		}
 
@@ -247,28 +225,7 @@ public class HeroEnforcer : Enforcer
 		}
 
 		// Jump: W key — press to jump, hold for extra height
-		bool onGround = ((Entity)this).cy == ((Entity)this)._level.map.getGroundY(((Entity)this).cx, ((Entity)this).cy);
-		if (Utils.pressed(keys["jump"]) && onGround && canMove)
-		{
-			((Entity)this).dy = -0.5;
-			jumpHoldFrames = 8;
-		}
-		// Jump hold: keep boosting upward while key held
-		if (Utils.held(keys["jump"]) && jumpHoldFrames > 0 && ((Entity)this).dy < 0.0)
-		{
-			((Entity)this).dy = ((Entity)this).dy - 0.06;
-			jumpHoldFrames--;
-		}
-		if (!Utils.held(keys["jump"]))
-		{
-			jumpHoldFrames = 0;
-		}
-
-		// Hold down to stop
-		if (Utils.held(keys["down"]) && onGround)
-		{
-			((Entity)this).dx = 0.0;
-		}
+		MonsterMovement.ApplyJump(this, keys, ref jumpMovement, canMove && !moveBlocked());
 	}
 
 	public override void onDie()
@@ -291,6 +248,6 @@ public class HeroEnforcer : Enforcer
 
 	public bool isCrouched()
 	{
-		return Utils.held(keys["down"]) && ((Entity)this).cy == ((Entity)this)._level.map.getGroundY(((Entity)this).cx, ((Entity)this).cy);
+		return Utils.held(keys["down"]) && MonsterMovement.IsOnGround(this);
 	}
 }

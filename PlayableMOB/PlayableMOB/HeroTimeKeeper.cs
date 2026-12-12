@@ -14,6 +14,7 @@ using dc.hxd;
 using dc.hxd.res;
 using dc.level;
 using dc.pr;
+using dc.tool.atk;
 using dc.tool.skill;
 
 namespace PlayableMOB;
@@ -27,8 +28,11 @@ public class HeroTimeKeeper : TimeKeeper
 	private bool canTurn = true, canMove = true;
 	private MobState curState = MobState.Idle;
 	private double stateCd;
-	private int jumpHoldFrames;
+	private MonsterMovement.JumpState jumpMovement;
 	private int errLogCd;
+	private int dashFrames;
+	private const int SmokeRingWindupFrames = 10;
+	private int smokeRingFrames;
 
 	public static HeroTimeKeeper? inst { get; private set; }
 	public Dictionary<string, KeyBind> keys => PlayableMOB.config.Value.enforcer.bindings;
@@ -37,6 +41,12 @@ public class HeroTimeKeeper : TimeKeeper
 	// not OldMobSkill), so they are fetched by id and cast to OldSkill.
 	// (swordRain is an AI-only cast during the boss fight, not an OldSkill.)
 	private OldSkill? front, dash, hook, bigFront, shuriken, smokeBomb, levelUpRadius;
+	private OldSkill? executingSkill;
+
+	internal bool IsThrowingShuriken => shuriken != null && executingSkill == shuriken;
+
+	internal bool IsCriticalAttack(AttackData attack) =>
+		(bigFront != null && executingSkill == bigFront) || base.hook?.atkData == attack;
 
 	public static void create(Hero hero)
 	{
@@ -51,7 +61,7 @@ public class HeroTimeKeeper : TimeKeeper
 			((Entity)m).init();
 			Utils.log("HeroTimeKeeper created at " + ((Entity)m).cx + "," + ((Entity)m).cy
 				+ " dmgTier=" + Utils.DamageTier() + " lifeTier=" + Utils.LifeTier()
-				+ " scrolls=" + (hero.brutalityTier + hero.tacticTier + hero.survivalTier));
+				+ " mapScrolls=" + Utils.MapScrollCount());
 		}
 		catch (Exception ex)
 		{
@@ -102,8 +112,7 @@ public class HeroTimeKeeper : TimeKeeper
 		{
 			Loader loader = Loader.Class.currentInstance;
 			Resource res = loader.loadCache(StringUtils.AsHaxeString("atlas/timeKeeper_tracks.json"), (dc.hl.Class)(object)Resource.Class);
-			var m = typeof(dc._Assets).GetMethod("getAnimationTracks", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
-			var tracks = m != null ? (dc.haxe.ds.StringMap)m.Invoke(null, new object[] { res }) : null;
+			var tracks = dc._Assets.s_getAnimationTracks(res);
 			((TimeKeeper)this).animationTracks = tracks;
 			Utils.log("HeroTimeKeeper animationTracks ok: " + (tracks != null));
 		}
@@ -119,20 +128,18 @@ public class HeroTimeKeeper : TimeKeeper
 
 		((Entity)this).set_team(dc.pr.Game.Class.ME.curLevel.teamHero);
 
-		Hijack(front, MobState.ShieldSlash, 0.4);
-		Hijack(dash, MobState.ShieldBash, 0.5);
-		Hijack(hook, MobState.Slash1, 0.5);
-		Hijack(bigFront, MobState.ShieldSlash, 0.7);
-		Hijack(shuriken, MobState.ShieldBash, 0.5);
+		Hijack(front, MobState.ShieldSlash, 0.12);
+		Hijack(dash, MobState.ShieldBash, 0.12);
+		Hijack(hook, MobState.Slash1, 0.15);
+		Hijack(bigFront, MobState.ShieldSlash, 0.20);
+		Hijack(shuriken, MobState.ShieldBash, 0.12);
 		UpgradeHook();
-		// smokeBomb/levelUpRadius use plain instance-method callbacks, and
-		// replacing those with C# delegates makes the Hashlink VM resolve the
-		// calls to the wrong entity (observed: Queen.fixedUpdate). Keep their
-		// original callbacks and track state manually instead.
+		// The arena smoke bomb rerolls until a sufficiently distant tile exists.
+		if (smokeBomb != null) smokeBomb.dynOnExecute = _ => ReleaseSmokeBomb();
 
 		((dc.en.Mob)this).interruptSkills();
 		((dc.en.Mob)this).aTarget = dc.pr.Game.Class.ME.hero;
-		// Skills like smokeBomb/shuriken read nemesisTarget.cx on release, so
+		// Skills like shuriken read nemesisTarget.cx on release, so
 		// it must point at a live entity (the hidden hero). Autonomous
 		// dodging is prevented separately by forcing isInDanger=false every
 		// frame and overriding behaviourAi() to a no-op.
@@ -161,12 +168,34 @@ public class HeroTimeKeeper : TimeKeeper
 	private void Hijack(OldSkill? sk, MobState st, double cd)
 	{
 		if (sk == null) return;
+		bool isDash = sk == dash;
 		HlAction origStart = sk.dynOnChargeStart;
-		sk.dynOnChargeStart = (HlAction)delegate { origStart?.Invoke(); canTurn = false; canMove = false; };
+		sk.dynOnChargeStart = (HlAction)delegate
+		{
+			if (isDash)
+			{
+				// The AI's windup flips direction before measuring the available platform.
+				int facing = ((Entity)this).dir;
+				((Entity)this).dir = -facing;
+				try { origStart?.Invoke(); }
+				finally { ((Entity)this).dir = facing; }
+			}
+			else origStart?.Invoke();
+			canTurn = false;
+			canMove = false;
+		};
 		HlAction<double> origInterrupt = sk.dynOnInterrupt;
 		sk.dynOnInterrupt = delegate(double r) { origInterrupt?.Invoke(r); reset(); };
 		HlAction<double> origExecute = sk.dynOnExecute;
-		sk.dynOnExecute = delegate(double r) { origExecute?.Invoke(r); curState = st; stateCd = cd; };
+		sk.dynOnExecute = delegate(double r)
+		{
+			var previous = executingSkill;
+			executingSkill = sk;
+			try { origExecute?.Invoke(r); }
+			finally { executingSkill = previous; }
+			curState = st;
+			stateCd = cd;
+		};
 	}
 
 	/// <summary>
@@ -239,6 +268,7 @@ public class HeroTimeKeeper : TimeKeeper
 		try { ((TimeKeeper)this).isInDanger = false; } catch { }
 		if (!PlayableMOB.config.Value.enabled) return;
 		if (curState == MobState.Dead) return;
+		if (smokeRingFrames > 0 && --smokeRingFrames == 0) FireSmokeRing();
 		if (((Entity)this).isUnconscious()) { reset(); return; }
 		if (((dc.en.Mob)this).aTarget == null) ((dc.en.Mob)this).aTarget = dc.pr.Game.Class.ME.hero;
 		// levelUpRadius's release locks the AI for 99999s; that lock makes
@@ -253,20 +283,29 @@ public class HeroTimeKeeper : TimeKeeper
 			|| (shuriken != null && shuriken.chargeF > 0)
 			|| (smokeBomb != null && smokeBomb.chargeF > 0)
 			|| (levelUpRadius != null && levelUpRadius.chargeF > 0);
-		if (!charging && curState != MobState.Idle)
+		if (base.isDashing)
+		{
+			// The arena can end the dash on landing. Stop it if terrain keeps it active.
+			if (++dashFrames >= 45) base.endDash(true);
+		}
+		else dashFrames = 0;
+
+		if (!charging && !base.isDashing && curState != MobState.Idle)
 		{
 			stateCd -= 1.0 / 60.0;
 			if (stateCd <= 0) reset();
 		}
 
-		if (curState == MobState.Idle)
+		if (!charging && !base.isDashing && curState == MobState.Idle)
 		{
-			if (Utils.pressed(keys["skill1"])) TryUse("J/front", front);
-			if (Utils.pressed(keys["skill2"])) TryUse("K/dash", dash);
-			if (Utils.pressed(keys["skill3"])) TryUse("L/hook", hook);
-			if (Utils.pressed(keys["skill5"])) TryUse("I/bigFront", bigFront);
-			if (Key.Class.isPressed.Invoke(72)) TryUse("H/shuriken", shuriken);
-			if (Key.Class.isPressed.Invoke(88)) TryUseSmokeBomb();
+			if (Utils.held(keys["right"])) ((Entity)this).dir = 1;
+			else if (Utils.held(keys["left"])) ((Entity)this).dir = -1;
+			if (SkillInput.Take(this, 1)) TryUse("J/front", front);
+			if (SkillInput.Take(this, 2)) TryUse("K/dash", dash);
+			if (SkillInput.Take(this, 3)) TryUse("L/hook", hook);
+			if (SkillInput.Take(this, 5)) TryUse("I/bigFront", bigFront);
+			if (SkillInput.Take(this, 6)) TryUse("H/shuriken", shuriken);
+			if (SkillInput.Take(this, 7)) TryUse("X/smokeBomb", smokeBomb);
 		}
 
 		if (canMove && !((Entity)this).moveBlocked())
@@ -274,11 +313,7 @@ public class HeroTimeKeeper : TimeKeeper
 			if (Utils.held(keys["right"])) { if (canTurn) ((Entity)this).dir = 1; ((Entity)this).dx = 0.15 * ((dc.en.Mob)this).getMoveSpeedMul(); }
 			else if (Utils.held(keys["left"])) { if (canTurn) ((Entity)this).dir = -1; ((Entity)this).dx = -0.15 * ((dc.en.Mob)this).getMoveSpeedMul(); }
 		}
-		bool onGround = ((Entity)this).cy == ((Entity)this)._level.map.getGroundY(((Entity)this).cx, ((Entity)this).cy);
-		if (Utils.pressed(keys["jump"]) && onGround && canMove) { ((Entity)this).dy = -0.5; jumpHoldFrames = 8; }
-		if (Utils.held(keys["jump"]) && jumpHoldFrames > 0 && ((Entity)this).dy < 0) { ((Entity)this).dy -= 0.06; jumpHoldFrames--; }
-		if (!Utils.held(keys["jump"])) jumpHoldFrames = 0;
-		if (Utils.held(keys["down"]) && onGround) ((Entity)this).dx = 0;
+		MonsterMovement.ApplyJump(this, keys, ref jumpMovement, canMove && !moveBlocked());
 	}
 
 	private void TryUse(string label, OldSkill? sk)
@@ -287,10 +322,10 @@ public class HeroTimeKeeper : TimeKeeper
 		if (sk == null) { Utils.log("HeroTimeKeeper: " + label + " pressed but skill not loaded"); return; }
 		try
 		{
-			bool ready = sk.isReady();
-			sk.coolDownF = 0;
-			bool ok = sk.prepare(null);
-			Utils.log("HeroTimeKeeper: " + label + " pressed -> ready=" + ready + " prepared=" + ok);
+			// The native AI prepares a dash count before casting. Each key press starts one dash.
+			if (sk == dash) base.curDashAttk = 1;
+			bool ok = Utils.PreparePlayerSkill(sk);
+			Utils.log("HeroTimeKeeper: " + label + " prepared=" + ok + " charge=" + sk.chargeF);
 		}
 		catch (Exception ex)
 		{
@@ -300,38 +335,27 @@ public class HeroTimeKeeper : TimeKeeper
 		}
 	}
 
-	/// <summary>smokeBomb without a Hijack wrapper (see playerInit note).</summary>
-	private void TryUseSmokeBomb()
+	private void ReleaseSmokeBomb()
 	{
-		if (smokeBomb == null) { Utils.log("HeroTimeKeeper: X/smokeBomb pressed but skill not loaded"); return; }
-		Utils.SyncHeroToFront((Entity)this);
-		// Reset stale skill state so repeat casts don't hit leftover values.
-		try { smokeBomb.chargeMul = 1.0; } catch { }
-		try { smokeBomb.chargeF = 0; } catch { }
-		try { smokeBomb.coolDownF = 0; } catch { }
-		Utils.log("HeroTimeKeeper X diag: move=" + (((dc.en.Mob)this).move != null)
-			+ " chargeMul=" + smokeBomb.chargeMul
-			+ " chargeMaxF=" + smokeBomb.chargeMaxF
-			+ " chargeF=" + smokeBomb.chargeF);
+		curState = MobState.Slash1;
+		stateCd = 0.12;
 		try
 		{
-			bool ready = smokeBomb.isReady();
-			smokeBomb.coolDownF = 0;
-			bool ok = smokeBomb.prepare(null);
-			Utils.log("HeroTimeKeeper: X/smokeBomb pressed -> ready=" + ready + " prepared=" + ok);
-			// Near-zero state lock so X can be mashed infinitely.
-			if (ok)
-			{
-				// Attach the level-up slash (sword ring + fx) to the smoke bomb.
-				PlayLevelUpSlash();
-				curState = MobState.Slash1; stateCd = 0.12;
-			}
+			var fx = _level?.fx;
+			fx?.smokeBombOpaque((cx + xr) * 24.0, (cy + yr) * 24.0 - hei * 0.5, 96.0, 15132390, null);
+			bool moved = PlatformTeleport.TryBlinkAlongPlatform(this);
+			if (moved)
+				fx?.berserkEndSmokeBomb((cx + xr) * 24.0, (cy + yr) * 24.0 - hei * 0.5, 96.0, 15457044);
+			spr?.get_anim()?.stopWithStateAnims();
+			bool loop = false;
+			double fadeOutTime = 0;
+			smokeBomb?.playReleaseSfx(null, null, ref loop, ref fadeOutTime, null);
+			PlayLevelUpSlash();
+			Utils.log("HeroTimeKeeper: X/smokeBomb released, moved=" + moved);
 		}
 		catch (Exception ex)
 		{
 			Utils.log("HeroTimeKeeper: X/smokeBomb FAILED: " + ex.GetType().FullName + " | " + ex.Message + "\n" + ex.StackTrace);
-			try { smokeBomb.interrupt(); } catch { }
-			reset();
 		}
 	}
 
@@ -344,20 +368,16 @@ public class HeroTimeKeeper : TimeKeeper
 	{
 		Utils.SyncHeroToFront((Entity)this);
 		// Fresh sword ring every cast (re-showing the same swords crashes).
-		RebuildRadiusSwords();
 		try
 		{
 			var tk = (TimeKeeper)this;
-			var rs = tk.radiusSwords;
-			if (rs != null)
+			if (tk.levelUpRadiusArea is { } area)
 			{
-				double baseR = 60.0;
-				try { baseR = tk.levelUpRadiusArea.widPx * 0.5; } catch { }
-				for (int i = 0; i < rs.length; i++)
-				{
-					object o = rs.getDyn(i);
-					if (o != null) { try { ((RadiusSword)o).show(baseR); } catch { } }
-				}
+				RebuildRadiusSwords();
+				smokeRingFrames = SmokeRingWindupFrames;
+				var swords = tk.radiusSwords;
+				for (int i = 0; i < swords.length; i++)
+					((RadiusSword)swords.getDyn(i)).show(area.widPx * 0.5);
 			}
 		}
 		catch (Exception ex) { Utils.log("HeroTimeKeeper sword ring FAILED: " + ex); }
@@ -370,39 +390,49 @@ public class HeroTimeKeeper : TimeKeeper
 				fx.playTimeKeeperAttack(this, StringUtils.AsHaxeString("fxKingsBladeCast"), ref play, 16773535, 16530435);
 			}
 		}
-		catch (Exception ex) { Utils.log("HeroTimeKeeper C fx FAILED: " + ex); }
-		Utils.log("HeroTimeKeeper: level-up slash attached to X");
-		curState = MobState.Slash2; stateCd = 0.12;
+		catch (Exception ex) { Utils.log("HeroTimeKeeper X slash fx FAILED: " + ex); }
 	}
 
 	private void RebuildRadiusSwords()
 	{
+		var old = radiusSwords;
+		var swords = (ArrayObj)ArrayUtils.CreateDyn().array;
+		const int count = 12;
+		for (int i = 0; i < count; i++) swords.push((object)new RadiusSword(this, i, count));
+		radiusSwords = swords;
+		if (old == null) return;
+		for (int i = 0; i < old.length; i++)
+		{
+			if (old.getDyn(i) is RadiusSword sword) sword.destroy();
+		}
+	}
+
+	private void FireSmokeRing()
+	{
 		try
 		{
-			var tk = (TimeKeeper)this;
-			var old = tk.radiusSwords;
-			if (old != null)
-			{
-				for (int i = 0; i < old.length; i++)
-				{
-					object o = old.getDyn(i);
-					if (o != null) { try { ((RadiusSword)o).destroy(); } catch { } }
-				}
-			}
-			var ns = (ArrayObj)ArrayUtils.CreateDyn().array;
-			for (int i = 0; i < 12; i++) ns.push((object)new RadiusSword(tk, i, 12));
-			tk.radiusSwords = ns;
+			if (_level is not { destroyed: false } || levelUpRadiusArea == null
+				|| radiusSwords is not { length: > 0 } swords
+				|| swords.getDyn(0) is not RadiusSword { isHidden: false }) return;
+
+			shootCircleShuriken();
 		}
-		catch (Exception ex) { Utils.log("HeroTimeKeeper RebuildRadiusSwords FAILED: " + ex); }
+		catch (Exception ex) { Utils.log("HeroTimeKeeper X ring launch FAILED: " + ex); }
 	}
 
 	public override void onDie()
 	{
+		smokeRingFrames = 0;
 		curState = MobState.Dead; canTurn = canMove = false;
 		front?.interrupt(); dash?.interrupt(); hook?.interrupt();
 		bigFront?.interrupt(); shuriken?.interrupt(); smokeBomb?.interrupt(); levelUpRadius?.interrupt();
 		base.onDie();
 	}
 
-	public override void destroy() { inst = null; base.destroy(); }
+	public override void destroy()
+	{
+		smokeRingFrames = 0;
+		if (inst == this) inst = null;
+		if (!destroyed) base.destroy();
+	}
 }

@@ -6,11 +6,11 @@ namespace PlayableMOB;
 
 public class HeroEarthquaker : Earthquaker
 {
-	private int jhf;
+	private MonsterMovement.JumpState jumpMovement;
 	public static HeroEarthquaker? inst { get; private set; }
 	public Dictionary<string, KeyBind> keys => PlayableMOB.config.Value.enforcer.bindings;
 
-	private OldMobSkill? cc1, cc2, cc3, cc4, quake;
+	private OldSkill? cc1, cc2, cc3, cc4, quake;
 
 	public static void create(Hero h)
 	{
@@ -24,28 +24,27 @@ public class HeroEarthquaker : Earthquaker
 
 	public void playerInit()
 	{
-		Utils.mobInit((dc.en.Mob)this);
-		if (base.oldSkills != null) { dynamic s = base.oldSkills; int t = ((dynamic)s).length;
-			try { quake = (OldMobSkill)(dynamic)s.getDyn(t-1); } catch { }
-			try { cc4   = (OldMobSkill)(dynamic)s.getDyn(t-2); } catch { }
-			try { cc3   = (OldMobSkill)(dynamic)s.getDyn(t-3); } catch { }
-			try { cc2   = (OldMobSkill)(dynamic)s.getDyn(t-4); } catch { }
-			try { cc1   = (OldMobSkill)(dynamic)s.getDyn(t-5); } catch { }
-		}
+		cc1 = Utils.FindOldSkill(this, "cc1");
+		cc2 = Utils.FindOldSkill(this, "cc2");
+		cc3 = Utils.FindOldSkill(this, "cc3");
+		cc4 = Utils.FindOldSkill(this, "cc4");
+		quake = Utils.FindOldSkill(this, "earthquake");
 		((Entity)this).set_team(dc.pr.Game.Class.ME.curLevel.teamHero);
 		inst = this; PlayableMOB.activeMonster = (Entity)this;
 	}
+
+	public override void behaviourAi() { }
 
 	public override void fixedUpdate()
 	{
 		base.fixedUpdate();
 		if (!PlayableMOB.config.Value.enabled) return;
-		if (Utils.pressed(keys["skill1"]) && cc1 != null) { cc1.coolDownF = 0; cc1.prepare(null); }
-		if (Utils.pressed(keys["skill2"]) && cc2 != null) { cc2.coolDownF = 0; cc2.prepare(null); }
-		if (Utils.pressed(keys["skill3"]) && cc3 != null) { cc3.coolDownF = 0; cc3.prepare(null); }
-		if (Utils.pressed(keys["skill4"]) && cc4 != null) { cc4.coolDownF = 0; cc4.prepare(null); }
-		if (Utils.pressed(keys["skill5"]) && quake != null) { quake.coolDownF = 0; quake.prepare(null); }
-		MonsterMovement.Apply((Entity)this, this, keys, ref jhf);
+		if (cc1 != null && SkillInput.Take(this, 1)) { Utils.PreparePlayerSkill(cc1); }
+		if (cc2 != null && SkillInput.Take(this, 2)) { Utils.PreparePlayerSkill(cc2); }
+		if (cc3 != null && SkillInput.Take(this, 3)) { Utils.PreparePlayerSkill(cc3); }
+		if (cc4 != null && SkillInput.Take(this, 4)) { Utils.PreparePlayerSkill(cc4); }
+		if (quake != null && SkillInput.Take(this, 5)) { Utils.PreparePlayerSkill(quake); }
+		MonsterMovement.Apply(this, keys, ref jumpMovement);
 	}
 	public override void destroy() { inst = null; base.destroy(); }
 }
